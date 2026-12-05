@@ -1,0 +1,140 @@
+service: lab5-api
+frameworkVersion: '4'
+useDotenv: true
+
+provider:
+  name: aws
+  runtime: nodejs22.x
+  architecture: arm64
+  region: us-east-1
+  stage: dev
+  memorySize: 512
+  timeout: 10
+  logRetentionInDays: 7
+  environment:
+    TABLE_NAME: ${self:service}-${sls:stage}
+    API_TOKEN: ${env:API_TOKEN}
+  httpApi:
+    authorizers:
+      tokenAuthorizer:
+        type: request
+        functionName: authorizer
+        enableSimpleResponses: true
+        identitySource:
+          - $request.header.Authorization
+        resultTtlInSeconds: 0
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:PutItem
+            - dynamodb:GetItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            - dynamodb:ConditionCheckItem
+            - dynamodb:Query
+            - dynamodb:TransactWriteItems
+          Resource:
+            - Fn::GetAtt: [AppTable, Arn]
+            - Fn::Join: ['/', [{ Fn::GetAtt: [AppTable, Arn] }, 'index', '*']]
+
+package:
+  patterns:
+    - '!test/**'
+    - '!README.md'
+    - '!.env*'
+    - '!.git/**'
+
+functions:
+  authorizer:
+    handler: src/authorizer.handler
+
+  createOrg:
+    handler: src/organizations.create
+    events:
+      - httpApi:
+          method: POST
+          path: /organizations
+          authorizer:
+            name: tokenAuthorizer
+
+  getOrg:
+    handler: src/organizations.get
+    events:
+      - httpApi:
+          method: GET
+          path: /organizations/{orgId}
+          authorizer:
+            name: tokenAuthorizer
+
+  updateOrg:
+    handler: src/organizations.update
+    events:
+      - httpApi:
+          method: PUT
+          path: /organizations/{orgId}
+          authorizer:
+            name: tokenAuthorizer
+
+  createUser:
+    handler: src/users.create
+    events:
+      - httpApi:
+          method: POST
+          path: /organizations/{orgId}/users
+          authorizer:
+            name: tokenAuthorizer
+
+  listUsers:
+    handler: src/users.list
+    events:
+      - httpApi:
+          method: GET
+          path: /organizations/{orgId}/users
+          authorizer:
+            name: tokenAuthorizer
+
+  updateUser:
+    handler: src/users.update
+    events:
+      - httpApi:
+          method: PUT
+          path: /organizations/{orgId}/users/{userId}
+          authorizer:
+            name: tokenAuthorizer
+
+resources:
+  Resources:
+    AppTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:service}-${sls:stage}
+        AttributeDefinitions:
+          - AttributeName: PK
+            AttributeType: S
+          - AttributeName: SK
+            AttributeType: S
+          - AttributeName: LSI1SK
+            AttributeType: S
+        KeySchema:
+          - AttributeName: PK
+            KeyType: HASH
+          - AttributeName: SK
+            KeyType: RANGE
+        LocalSecondaryIndexes:
+          - IndexName: ByCreated
+            KeySchema:
+              - AttributeName: PK
+                KeyType: HASH
+              - AttributeName: LSI1SK
+                KeyType: RANGE
+            Projection:
+              ProjectionType: ALL
+        ProvisionedThroughput:
+          ReadCapacityUnits: 5
+          WriteCapacityUnits: 5
+  Outputs:
+    TableName:
+      Value:
+        Ref: AppTable

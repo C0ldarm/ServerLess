@@ -2,3 +2,11 @@ __pycache__/
 *.pyc
 *.json
 !**/package.json
+
+node_modules/
+.serverless/
+.env
+.env.*
+*.csv
+
+!**/package-lock.json

@@ -1,0 +1,257 @@
+service: lab6-api
+frameworkVersion: '4'
+useDotenv: true
+
+provider:
+  name: aws
+  runtime: nodejs22.x
+  architecture: arm64
+  region: us-east-1
+  stage: dev
+  memorySize: 512
+  timeout: 10
+  logRetentionInDays: 7
+  environment:
+    TABLE_NAME: ${self:service}-${sls:stage}
+    API_TOKEN: ${env:API_TOKEN}
+    QUEUE_URL:
+      Ref: TasksQueue
+    QUEUE_HIGH_URL:
+      Ref: TasksHighQueue
+  httpApi:
+    authorizers:
+      tokenAuthorizer:
+        type: request
+        functionName: authorizer
+        enableSimpleResponses: true
+        identitySource:
+          - $request.header.Authorization
+        resultTtlInSeconds: 0
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:PutItem
+            - dynamodb:GetItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+            - dynamodb:ConditionCheckItem
+            - dynamodb:Query
+            - dynamodb:TransactWriteItems
+          Resource:
+            - Fn::GetAtt: [AppTable, Arn]
+            - Fn::Join: ['/', [{ Fn::GetAtt: [AppTable, Arn] }, 'index', '*']]
+        - Effect: Allow
+          Action: [sqs:SendMessage]
+          Resource:
+            - Fn::GetAtt: [TasksQueue, Arn]
+            - Fn::GetAtt: [TasksHighQueue, Arn]
+
+package:
+  patterns:
+    - '!test/**'
+    - '!README.md'
+    - '!.env*'
+    - '!.git/**'
+
+functions:
+  authorizer:
+    handler: src/authorizer.handler
+
+  createOrg:
+    handler: src/organizations.create
+    events:
+      - httpApi:
+          method: POST
+          path: /organizations
+          authorizer:
+            name: tokenAuthorizer
+
+  getOrg:
+    handler: src/organizations.get
+    events:
+      - httpApi:
+          method: GET
+          path: /organizations/{orgId}
+          authorizer:
+            name: tokenAuthorizer
+
+  updateOrg:
+    handler: src/organizations.update
+    events:
+      - httpApi:
+          method: PUT
+          path: /organizations/{orgId}
+          authorizer:
+            name: tokenAuthorizer
+
+  createUser:
+    handler: src/users.create
+    events:
+      - httpApi:
+          method: POST
+          path: /organizations/{orgId}/users
+          authorizer:
+            name: tokenAuthorizer
+
+  listUsers:
+    handler: src/users.list
+    events:
+      - httpApi:
+          method: GET
+          path: /organizations/{orgId}/users
+          authorizer:
+            name: tokenAuthorizer
+
+  updateUser:
+    handler: src/users.update
+    events:
+      - httpApi:
+          method: PUT
+          path: /organizations/{orgId}/users/{userId}
+          authorizer:
+            name: tokenAuthorizer
+
+  enqueueTask:
+    handler: src/tasks.enqueue
+    timeout: 10
+    events:
+      - httpApi:
+          method: POST
+          path: /organizations/{orgId}/tasks
+          authorizer:
+            name: tokenAuthorizer
+
+  worker:
+    handler: src/worker.handler
+    timeout: 10
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt: [TasksQueue, Arn]
+          batchSize: 10
+          maximumBatchingWindow: 5
+          maximumConcurrency: 2
+          functionResponseType: ReportBatchItemFailures
+      - sqs:
+          arn:
+            Fn::GetAtt: [TasksHighQueue, Arn]
+          batchSize: 10
+          maximumBatchingWindow: 0
+          maximumConcurrency: 2
+          functionResponseType: ReportBatchItemFailures
+
+resources:
+  Resources:
+    TasksDlq:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-${sls:stage}-tasks-dlq
+        MessageRetentionPeriod: 1209600    # 14 діб, максимум
+
+    TasksQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-${sls:stage}-tasks
+        VisibilityTimeout: 60              # 6 × таймаут функції
+        ReceiveMessageWaitTimeSeconds: 20  # довге опитування
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt: [TasksDlq, Arn]
+          maxReceiveCount: 3
+
+    TasksHighQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-${sls:stage}-tasks-high
+        VisibilityTimeout: 60
+        ReceiveMessageWaitTimeSeconds: 20
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt: [TasksDlq, Arn]
+          maxReceiveCount: 3
+
+    OldestMessageAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-queue-stalled
+        Namespace: AWS/SQS
+        MetricName: ApproximateAgeOfOldestMessage
+        Dimensions:
+          - Name: QueueName
+            Value:
+              Fn::GetAtt: [TasksQueue, QueueName]
+        Statistic: Maximum
+        Period: 60
+        EvaluationPeriods: 3
+        Threshold: 300            # 5 хвилин
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+
+    HighOldestMessageAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-high-queue-stalled
+        Namespace: AWS/SQS
+        MetricName: ApproximateAgeOfOldestMessage
+        Dimensions:
+          - Name: QueueName
+            Value:
+              Fn::GetAtt: [TasksHighQueue, QueueName]
+        Statistic: Maximum
+        Period: 60
+        EvaluationPeriods: 1
+        Threshold: 60             # термінові не мають чекати довше хвилини
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+
+    DlqNotEmptyAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-dlq-not-empty
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions:
+          - Name: QueueName
+            Value:
+              Fn::GetAtt: [TasksDlq, QueueName]
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 0
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+
+    AppTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:service}-${sls:stage}
+        AttributeDefinitions:
+          - AttributeName: PK
+            AttributeType: S
+          - AttributeName: SK
+            AttributeType: S
+          - AttributeName: LSI1SK
+            AttributeType: S
+        KeySchema:
+          - AttributeName: PK
+            KeyType: HASH
+          - AttributeName: SK
+            KeyType: RANGE
+        LocalSecondaryIndexes:
+          - IndexName: ByCreated
+            KeySchema:
+              - AttributeName: PK
+                KeyType: HASH
+              - AttributeName: LSI1SK
+                KeyType: RANGE
+            Projection:
+              ProjectionType: ALL
+        ProvisionedThroughput:
+          ReadCapacityUnits: 5
+          WriteCapacityUnits: 5
+  Outputs:
+    TableName:
+      Value:
+        Ref: AppTable

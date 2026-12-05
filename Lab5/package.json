@@ -1,0 +1,23 @@
+{
+  "name": "lab5-api",
+  "version": "1.0.0",
+  "description": "Lab 5: HTTP API + DynamoDB on osls",
+  "scripts": {
+    "test": "node --env-file-if-exists=.env --test",
+    "test:unit": "node --test test/unit.*.test.js",
+    "deploy": "osls deploy",
+    "remove": "osls remove",
+    "info": "osls info --verbose"
+  },
+  "type": "module",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1185.0",
+    "@aws-sdk/lib-dynamodb": "^3.1185.0"
+  },
+  "devDependencies": {
+    "osls": "^4.10.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
